@@ -1,18 +1,28 @@
-"""Run with ``python -m src.main``; all configuration is interactive."""
+"""Interactive CLI for 2D time-series image encoding and Conv2D analysis (`python -m src.main`)."""
+
+from __future__ import annotations
 
 from pathlib import Path
 
-from src.preprocessing.preprocess import DATASET_PATH, prepare_data, save_preprocessed_data
+from src.preprocessing.encoding import ENCODING_SPECS
+from src.preprocessing.preprocess import DATASET_PATH, TASKS, prepare_data, save_preprocessed_data
 from src.train.evaluate import evaluate_model
-from src.train.train import MODEL_DIR, ensure_name_available, list_models, load_bundle, train_and_save
-from src.visualization.visualize import generate_visualizations
+from src.train.train import (
+    MODEL_DIR,
+    ensure_name_available,
+    list_models,
+    load_bundle,
+    run_encoding_benchmark,
+    train_and_save,
+)
+from src.visualization.visualize import generate_benchmark_visualizations, generate_visualizations
 
 
 def banner(title: str) -> None:
-    print(f"\n{'=' * 40}\n{title:^40}\n{'=' * 40}\n")
+    print(f"\n{'=' * 48}\n{title:^48}\n{'=' * 48}\n")
 
 
-def prompt_choice(prompt: str, choices) -> str:
+def prompt_choice(prompt: str, choices: tuple[str, ...] | list[str]) -> str:
     while True:
         value = input(prompt).strip()
         if value in choices:
@@ -33,9 +43,10 @@ def prompt_integer(label: str, default: int, maximum: int | None = None) -> int:
             print(f"Enter a whole number{limit}.")
 
 
-def prompt_model_name(model_dir: Path = MODEL_DIR) -> str:
+def prompt_model_name(prompt_label: str = "Enter a name for the model: ",
+                      model_dir: Path = MODEL_DIR) -> str:
     while True:
-        name = input("Enter a name for the model: ").strip()
+        name = input(prompt_label).strip()
         try:
             ensure_name_available(name, model_dir)
             return name
@@ -43,12 +54,36 @@ def prompt_model_name(model_dir: Path = MODEL_DIR) -> str:
             print(exc)
 
 
+def select_task() -> str:
+    keys = list(TASKS.keys())
+    print("Select classification / detection task:\n")
+    for idx, key in enumerate(keys, 1):
+        print(f"[{idx}] {TASKS[key]['label']} ({key})")
+    print()
+    choice = prompt_choice("Enter your choice: ", [str(i) for i in range(1, len(keys) + 1)])
+    return keys[int(choice) - 1]
+
+
+def select_encoding() -> str:
+    keys = list(ENCODING_SPECS.keys())
+    print("Select 2D time-series image encoding:\n")
+    for idx, key in enumerate(keys, 1):
+        print(f"[{idx:2d}] {ENCODING_SPECS[key]['label']} ({key})")
+    print()
+    raw = input("Enter choice number (default: 1 for RPM): ").strip()
+    if not raw:
+        return keys[0]
+    while raw not in {str(i) for i in range(1, len(keys) + 1)}:
+        raw = input(f"Enter a number from 1 to {len(keys)}: ").strip()
+    return keys[int(raw) - 1]
+
+
 def select_model(model_dir: Path = MODEL_DIR) -> str | None:
     names = list_models(model_dir)
     if not names:
-        print(f"No saved CNN models found in {model_dir}.")
+        print(f"No saved 2D-CNN models found in {model_dir}.")
         return None
-    print("Saved CNN models:")
+    print("Saved 2D-CNN models:")
     for number, name in enumerate(names, 1):
         print(f"[{number}] {name}")
     while True:
@@ -63,47 +98,89 @@ def select_model(model_dir: Path = MODEL_DIR) -> str | None:
 
 
 def evaluate_and_visualize(bundle, data) -> None:
-    banner("MODEL EVALUATION")
-    print("Generating final test predictions and calculating metrics...")
+    banner("2D-CNN EVALUATION")
+    print("Evaluating held-out chronological test segments...")
     result = evaluate_model(bundle.model, data, bundle.metadata, history=bundle.history)
-    for metric in ("MAE", "MSE", "RMSE"):
-        print(f"{metric}: {result.metrics[metric]:.6f}")
-    print(f"Test samples: {result.metrics['test_samples']:,}")
-    print(f"Predictions saved to {result.predictions_path}")
-    print(f"Metrics saved to {result.metrics_path}")
-    print(f"Numerical reports saved to {result.numerical_paths['summary'].parent}")
+    for label, key in (
+        ("Accuracy (%)", "accuracy"),
+        ("Balanced Accuracy (%)", "balanced_accuracy"),
+        ("Precision (%)", "precision"),
+        ("Recall (%)", "recall"),
+        ("F1-Score (%)", "f1_score"),
+    ):
+        print(f"{label:24s}: {result.metrics[key]:.2f}")
+    if result.metrics["roc_auc"] is not None:
+        print(f"{'ROC-AUC (%)':24s}: {result.metrics['roc_auc']:.2f}")
+    print(f"Test segments           : {result.metrics['test_samples']}")
+    print(f"Predictions saved to    : {result.predictions_path}")
+    print(f"Metrics saved to        : {result.metrics_path}")
+    print(f"Numerical reports in    : {result.numerical_paths['summary'].parent}")
+
     banner("VISUALIZATION")
-    print("Would you like to generate visualizations?\n\n[1] Yes\n[2] No\n")
+    print("Generate 2D image-encoding and Conv2D visualizations?\n\n[1] Yes\n[2] No\n")
     if prompt_choice("Enter your choice: ", ("1", "2")) == "1":
-        paths = generate_visualizations(data, result, bundle.metadata, bundle.history)
-        print(f"Generated {len(paths)} visualizations.")
+        paths = generate_visualizations(
+            data,
+            result,
+            bundle.metadata,
+            bundle.history,
+            model=bundle.model,
+        )
+        print(f"Generated {len(paths)} visualization figures.")
     banner("PROCESS COMPLETE")
 
 
 def new_model_workflow() -> None:
-    banner("FORECASTING CONFIGURATION")
-    print("Select forecasting mode:\n\n[1] Univariate\n[2] Multivariate\n")
+    banner("2D-CNN MODEL CONFIGURATION")
+    task = select_task()
+    print("\nSelect feature mode:\n\n[1] Univariate (cnt -> 24x24x1)\n[2] Multivariate (cnt, temp, hum, windspeed -> 24x24x4)\n")
     mode = {"1": "univariate", "2": "multivariate"}[prompt_choice("Enter your choice: ", ("1", "2"))]
-    window_size = prompt_integer("input window size", 24, maximum=12_999)
-    kernel_size = prompt_integer("kernel size", min(3, window_size), maximum=window_size)
-    filters = prompt_integer("number of filters", 32)
-    epochs = prompt_integer("training epochs", 50)
-    batch_size = prompt_integer("batch size", 32)
+    encoding = select_encoding()
+    paa_factor = prompt_integer("PAA reduction factor", 1, maximum=12)
+    img_dim = (24 + paa_factor - 1) // paa_factor
+    kernel_size = prompt_integer("2D convolution kernel size", min(3, img_dim), maximum=img_dim)
+    filters = prompt_integer("base Conv2D filter count", 16, maximum=128)
+    epochs = prompt_integer("maximum training epochs", 40, maximum=200)
+    batch_size = prompt_integer("batch size", 32, maximum=256)
     name = prompt_model_name()
-    banner("DATA PREPROCESSING")
-    data = prepare_data(DATASET_PATH, mode, window_size)
-    preprocessed = save_preprocessed_data(data, name)
-    print(f"Preprocessed data saved to {preprocessed['metadata'].parent}")
-    banner("CNN TRAINING")
-    bundle = train_and_save(data, name, kernel_size, filters, epochs, batch_size)
-    metadata = bundle.metadata
-    if metadata["early_stopping_triggered"]:
+
+    banner("2D IMAGE ENCODING & PREPROCESSING")
+    data = prepare_data(DATASET_PATH, task=task, mode=mode, encoding=encoding, paa_factor=paa_factor)
+    saved_pre = save_preprocessed_data(data, name)
+    print(f"Preprocessed images saved to {saved_pre['metadata'].parent}")
+
+    banner("2D-CNN TRAINING")
+    bundle = train_and_save(data, name, kernel_size=kernel_size, filters=filters, epochs=epochs, batch_size=batch_size)
+    meta = bundle.metadata
+    if meta["early_stopping_triggered"]:
         print("Early stopping triggered.")
-    print(f"Completed epochs: {metadata['completed_epochs']}")
-    print(f"Best validation epoch: {metadata['best_validation_epoch']}")
-    print(f"Best validation loss: {metadata['best_validation_loss']:.8f}")
-    print("Best validation weights restored; model, scalers, metadata and history saved.")
+    print(f"Completed epochs      : {meta['completed_epochs']}")
+    print(f"Best validation epoch : {meta['best_validation_epoch']}")
+    print(f"Best validation loss  : {meta['best_validation_loss']:.6f}")
     evaluate_and_visualize(bundle, data)
+
+
+def benchmark_workflow() -> None:
+    banner("15-ENCODING BENCHMARK & PEARSON ANALYSIS")
+    task = select_task()
+    print("\nSelect feature mode:\n\n[1] Univariate\n[2] Multivariate\n")
+    mode = {"1": "univariate", "2": "multivariate"}[prompt_choice("Enter your choice: ", ("1", "2"))]
+    epochs = prompt_integer("maximum epochs per encoding", 35, maximum=200)
+    run_name = input("Enter benchmark output folder name (default: benchmark_run): ").strip() or "benchmark_run"
+
+    result = run_encoding_benchmark(
+        DATASET_PATH,
+        task=task,
+        mode=mode,
+        epochs=epochs,
+        run_name=run_name,
+    )
+    print("\nPearson Correlation Summary:")
+    print(result.pearson_table.to_string(index=False))
+    print(f"\nSaved benchmark tables to {result.paths['summary'].parent}")
+    vis_paths = generate_benchmark_visualizations(result)
+    print(f"Generated {len(vis_paths)} benchmark figures.")
+    banner("BENCHMARK COMPLETE")
 
 
 def load_model_workflow() -> None:
@@ -111,36 +188,45 @@ def load_model_workflow() -> None:
     if name is None:
         return
     bundle = load_bundle(name)
-    metadata = bundle.metadata
-    print(f"Loaded {name}: {metadata['forecasting_mode']}, {metadata['window_size']}-hour window, "
-          f"kernel {metadata['kernel_size']}, {metadata['filters']} filters.")
-    banner("DATA PREPROCESSING")
-    path = Path(metadata["dataset_path"])
-    # Support moving the intact project to another machine, while fingerprint
-    # validation still requires byte-identical observations and boundaries.
+    meta = bundle.metadata
+    print(
+        f"Loaded {name}: task={meta['task']}, mode={meta['mode']}, "
+        f"encoding={meta['encoding_label']}, shape={meta['image_size']}x{meta['image_size']}x{meta['channels']}."
+    )
+    path = Path(meta["dataset_path"])
     if not path.is_file():
         path = DATASET_PATH
-    data = prepare_data(path, metadata["forecasting_mode"], metadata["window_size"],
-                        feature_scaler=bundle.feature_scaler, target_scaler=bundle.target_scaler,
-                        saved_metadata=metadata)
-    preprocessed = save_preprocessed_data(data, name)
-    print(f"Preprocessed data saved to {preprocessed['metadata'].parent}")
+    data = prepare_data(
+        path,
+        task=meta["task"],
+        mode=meta["mode"],
+        encoding=meta["encoding"],
+        paa_factor=meta["paa_factor"],
+        saved_metadata=meta,
+    )
     evaluate_and_visualize(bundle, data)
 
 
 def main() -> None:
     while True:
         try:
-            banner("CNN TIME-SERIES FORECASTING")
-            print("Dataset: Bike Sharing Dataset\n")
-            print("Select an operation:\n\n[1] Generate and train a new CNN model\n"
-                  "[2] Load an existing CNN model\n[3] Exit\n")
-            choice = prompt_choice("Enter your choice: ", ("1", "2", "3"))
-            if choice == "3":
+            banner("2D TIME-SERIES IMAGING & CNN ANALYSIS")
+            print("Dataset: UCI Bike Sharing Dataset (data/hour.csv)\n")
+            print(
+                "Select an operation:\n\n"
+                "[1] Encode 2D images & train a new Conv2D model (RPM / GADF / GASF / MTF)\n"
+                "[2] Run 15-encoding benchmark & Pearson correlation analysis\n"
+                "[3] Load an existing saved Conv2D model\n"
+                "[4] Exit\n"
+            )
+            choice = prompt_choice("Enter your choice: ", ("1", "2", "3", "4"))
+            if choice == "4":
                 print("Goodbye.")
                 return
             if choice == "1":
                 new_model_workflow()
+            elif choice == "2":
+                benchmark_workflow()
             else:
                 load_model_workflow()
         except (EOFError, KeyboardInterrupt):

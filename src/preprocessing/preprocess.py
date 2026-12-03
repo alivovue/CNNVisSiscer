@@ -1,45 +1,73 @@
-"""Chronological, gap-aware preparation of one-hour-ahead forecasting data."""
+"""Chronological preparation of 24-hour Bike Sharing segments and 2D image encodings."""
+
+from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
+import time
 from typing import Callable
 from uuid import uuid4
 
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import MinMaxScaler
 
 from src.outputs import model_output_directory
+from src.preprocessing.encoding import (
+    ENCODING_SPECS,
+    dataset_encoding_statistics,
+    encode_batch,
+    validate_encoding,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = PROJECT_ROOT / "data" / "hour.csv"
 PRE_RESULT_DIR = PROJECT_ROOT / "output" / "pre_result"
-TRAIN_END = 13_000
-VALIDATION_END = 15_000
-FEATURES = {"univariate": ["cnt"], "multivariate": ["cnt", "temp", "hum", "windspeed"]}
-TARGET = "cnt"
+
+SEGMENT_HOURS = 24
+TRAIN_DAYS = 455
+VALIDATION_END_DAYS = 535
+
+FEATURES = {
+    "univariate": ["cnt"],
+    "multivariate": ["cnt", "temp", "hum", "windspeed"],
+}
+
+TASKS = {
+    "workingday": {
+        "label": "Klasifikasi Pola Harian (Akhir Pekan/Libur vs Hari Kerja)",
+        "class_names": {0: "Akhir Pekan / Libur", 1: "Hari Kerja"},
+        "short_names": {0: "Holiday/Weekend", 1: "Workingday"},
+    },
+    "anomaly": {
+        "label": "Deteksi Anomali Penyewaan (Normal vs Anomali Ekstrem)",
+        "class_names": {0: "Normal", 1: "Anomali"},
+        "short_names": {0: "Normal", 1: "Anomaly"},
+    },
+}
 
 
 @dataclass
-class WindowSplit:
+class SegmentSplit:
     X: np.ndarray
+    raw_segments: np.ndarray
     y: np.ndarray
-    timestamps: pd.DatetimeIndex
-    target_indices: np.ndarray
+    dates: np.ndarray
+    segment_indices: np.ndarray
 
 
 @dataclass
 class PreparedData:
     frame: pd.DataFrame
-    train: WindowSplit
-    validation: WindowSplit
-    test: WindowSplit
-    feature_scaler: MinMaxScaler
-    target_scaler: MinMaxScaler
+    daily_summary: pd.DataFrame
+    train: SegmentSplit
+    validation: SegmentSplit
+    test: SegmentSplit
+    encoding_stats: dict[str, float]
     metadata: dict
 
 
@@ -49,18 +77,22 @@ def positive_integer(value: int, label: str) -> int:
     return int(value)
 
 
+def validate_task(task: str) -> str:
+    key = task.strip().lower() if isinstance(task, str) else ""
+    if key not in TASKS:
+        raise ValueError(f"Task must be one of: {', '.join(TASKS)}.")
+    return key
+
+
 def load_dataset(path: Path = DATASET_PATH) -> tuple[pd.DataFrame, dict]:
-    """Validate without dropping observations, filling counts, or altering the CSV."""
+    """Validate hour.csv without dropping observations, filling counts, or altering the CSV."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"Dataset not found: {path}. Place the UCI hourly CSV at data/hour.csv.")
-    # Hash the exact bytes that are parsed, so saved boundaries cannot silently be
-    # reused against changed data (including changes outside the selected features).
-    from io import BytesIO
 
     contents = path.read_bytes()
     frame = pd.read_csv(BytesIO(contents))
-    required = {"dteday", "hr", *FEATURES["multivariate"]}
+    required = {"dteday", "hr", "workingday", "holiday", "weekday", "season", "weathersit", *FEATURES["multivariate"]}
     missing = required.difference(frame.columns)
     if missing:
         raise ValueError(f"Dataset is missing required columns: {', '.join(sorted(missing))}.")
@@ -69,7 +101,7 @@ def load_dataset(path: Path = DATASET_PATH) -> tuple[pd.DataFrame, dict]:
     nulls = frame.isna().sum()
     if nulls.any():
         raise ValueError(f"Missing values cannot be safely filled: {nulls[nulls > 0].to_dict()}.")
-    # Every UCI column except the date is numeric, including unused attributes.
+
     for column in frame.columns.difference(["dteday"]):
         try:
             frame[column] = pd.to_numeric(frame[column], errors="raise")
@@ -77,6 +109,7 @@ def load_dataset(path: Path = DATASET_PATH) -> tuple[pd.DataFrame, dict]:
             raise ValueError(f"Column '{column}' contains nonnumeric attributes.") from exc
         if not np.isfinite(frame[column].to_numpy(dtype=float)).all():
             raise ValueError(f"Column '{column}' contains nonfinite attributes.")
+
     if ((frame.hr < 0) | (frame.hr > 23) | (frame.hr % 1 != 0)).any():
         raise ValueError("Hour values must be integers from 0 to 23.")
     for column in ("cnt", "casual", "registered"):
@@ -87,25 +120,29 @@ def load_dataset(path: Path = DATASET_PATH) -> tuple[pd.DataFrame, dict]:
     for column in ("temp", "hum", "windspeed", "atemp"):
         if column in frame and not frame[column].between(0, 1).all():
             raise ValueError(f"Normalized attribute '{column}' must be between 0 and 1.")
+
     try:
         dates = pd.to_datetime(frame.dteday, format="%Y-%m-%d", errors="raise")
     except (ValueError, TypeError) as exc:
         raise ValueError("Column 'dteday' must contain valid YYYY-MM-DD dates.") from exc
+
     frame["timestamp"] = dates + pd.to_timedelta(frame.hr, unit="h")
     if frame.timestamp.duplicated().any():
         duplicates = frame.loc[frame.timestamp.duplicated(), "timestamp"].head(3).astype(str).tolist()
         raise ValueError(f"Duplicate hourly timestamps cannot be resolved safely: {duplicates}.")
+
     was_sorted = bool(frame.timestamp.is_monotonic_increasing)
     frame = frame.sort_values("timestamp", kind="stable").reset_index(drop=True)
-    differences = frame.timestamp.diff().dropna()
-    gap_sizes = differences[differences > pd.Timedelta(hours=1)]
+    diff_hours = frame.timestamp.diff().dropna().dt.total_seconds() / 3600.0
+    gap_sizes = diff_hours[diff_hours > 1.0]
     quality = {
         "rows": len(frame),
+        "unique_dates": int(frame.dteday.nunique()),
         "missing_values": 0,
         "duplicate_timestamps": 0,
         "input_was_sorted": was_sorted,
-        "hourly_gaps": len(gap_sizes),
-        "missing_hours": int((gap_sizes / pd.Timedelta(hours=1) - 1).sum()),
+        "hourly_gaps": int(len(gap_sizes)),
+        "missing_hours": int(np.round(gap_sizes - 1.0).sum()),
         "first_timestamp": frame.timestamp.iloc[0].isoformat(),
         "last_timestamp": frame.timestamp.iloc[-1].isoformat(),
         "sha256": hashlib.sha256(contents).hexdigest(),
@@ -113,157 +150,257 @@ def load_dataset(path: Path = DATASET_PATH) -> tuple[pd.DataFrame, dict]:
     return frame, quality
 
 
-def split_boundaries(frame: pd.DataFrame) -> dict:
-    if len(frame) < VALIDATION_END + 1:
-        raise ValueError(f"At least 15,001 usable rows are required; found {len(frame):,}.")
+def extract_complete_days(frame: pd.DataFrame) -> tuple[list[tuple[str, pd.DataFrame]], int]:
+    """Keep only complete 24-hour calendar days (00:00..23:00) so pixel axes align to exact hours."""
+    expected_hours = np.arange(SEGMENT_HOURS, dtype=np.int64)
+    complete = []
+    skipped_dates = 0
+    for dteday, group in frame.groupby("dteday", sort=True):
+        hours = group["hr"].to_numpy(dtype=np.int64)
+        if len(group) == SEGMENT_HOURS and np.array_equal(hours, expected_hours):
+            complete.append((str(dteday), group.reset_index(drop=True)))
+        else:
+            skipped_dates += 1
+    if len(complete) < VALIDATION_END_DAYS + 10:
+        raise ValueError(
+            f"At least {VALIDATION_END_DAYS + 10} complete 24-hour days are required; found {len(complete)}."
+        )
+    return complete, skipped_dates
+
+
+def _compute_causal_anomaly_profiles(days: list[tuple[str, pd.DataFrame]],
+                                     warmup_train_days: int = 90,
+                                     trailing_window: int = 90) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute causal relative-demand curves and anomaly labels without reading future test observations."""
+    warmup_limit = min(warmup_train_days, TRAIN_DAYS)
+    relative_curves = []
+    max_daytime_scores = []
+    labels = []
+
+    for idx, (_, group) in enumerate(days):
+        wd = int(group["workingday"].iloc[0])
+        ref_slice = days[max(0, idx - trailing_window):idx] if idx >= 60 else days[:warmup_limit]
+        same_type = [item[1] for item in ref_slice if int(item[1]["workingday"].iloc[0]) == wd]
+        if not same_type:
+            same_type = [item[1] for item in days[:warmup_limit]]
+        ref_df = pd.concat(same_type, ignore_index=True)
+        grouped = ref_df.groupby("hr")["cnt"]
+        median = grouped.median().reindex(range(SEGMENT_HOURS)).clip(lower=5.0).to_numpy(dtype=np.float64)
+        iqr = (grouped.quantile(0.75) - grouped.quantile(0.25)).reindex(range(SEGMENT_HOURS)).clip(lower=5.0).to_numpy(dtype=np.float64)
+
+        counts = group["cnt"].to_numpy(dtype=np.float64)
+        standardized = (counts - median) / iqr
+        # Center normal demand at 3.0 so positive surges and storm drops mirror Rahadian et al.'s voltage band.
+        relative_curves.append(3.0 + standardized)
+        daytime_score = float(np.max(np.abs(standardized[7:22])))
+        max_daytime_scores.append(daytime_score)
+        labels.append(int(daytime_score >= 2.2))
+
+    return (
+        np.stack(relative_curves).astype(np.float64),
+        np.asarray(max_daytime_scores, dtype=np.float64),
+        np.asarray(labels, dtype=np.int32),
+    )
+
+
+def split_boundaries(dates: np.ndarray, labels: np.ndarray) -> dict[str, dict]:
     boundaries = {}
-    for name, start, stop in (("training", 0, TRAIN_END), ("validation", TRAIN_END, VALIDATION_END),
-                              ("testing", VALIDATION_END, len(frame))):
+    slices = (
+        ("training", 0, TRAIN_DAYS),
+        ("validation", TRAIN_DAYS, VALIDATION_END_DAYS),
+        ("testing", VALIDATION_END_DAYS, len(dates)),
+    )
+    for name, start, stop in slices:
+        sub_y = labels[start:stop]
         boundaries[name] = {
-            "start": start, "stop": stop, "rows": stop - start,
-            "first_timestamp": frame.timestamp.iloc[start].isoformat(),
-            "last_timestamp": frame.timestamp.iloc[stop - 1].isoformat(),
+            "start": int(start),
+            "stop": int(stop),
+            "segments": int(stop - start),
+            "first_date": str(dates[start]),
+            "last_date": str(dates[stop - 1]),
+            "class_0_count": int((sub_y == 0).sum()),
+            "class_1_count": int((sub_y == 1).sum()),
         }
     return boundaries
 
 
-def generate_windows(frame: pd.DataFrame, scaled_features: np.ndarray, scaled_target: np.ndarray,
-                     window_size: int) -> tuple[WindowSplit, WindowSplit, WindowSplit, dict]:
-    """Assign by target row; earlier split context is permitted, future context is not."""
-    positive_integer(window_size, "Window size")
-    if window_size >= TRAIN_END:
-        raise ValueError("Window size must be below 13,000 to leave training targets.")
-    if len(scaled_features) != len(frame) or len(scaled_target) != len(frame):
-        raise ValueError("Scaled features and targets must match the dataset row count.")
-    # A prefix sum tests the window's w input hours AND the step to its target.
-    timestamps = pd.DatetimeIndex(frame.timestamp)
-    discontinuities = np.r_[0, np.diff(timestamps.asi8) != pd.Timedelta(hours=1).value]
-    prefix = np.cumsum(discontinuities)
-    indices = np.arange(window_size, len(frame))
-    continuous = prefix[indices] == prefix[indices - window_size]
-    valid = indices[continuous]
-    skipped = {}
-    splits = []
-    for name, start, stop in (("training", 0, TRAIN_END), ("validation", TRAIN_END, VALIDATION_END),
-                              ("testing", VALIDATION_END, len(frame))):
-        targets = valid[(valid >= start) & (valid < stop)]
-        candidates = indices[(indices >= start) & (indices < stop)]
-        skipped[name] = int(len(candidates) - len(targets))
-        if not len(targets):
-            raise ValueError(f"No continuous {window_size}-hour windows in the {name} period. "
-                             "Choose a smaller window or resolve dataset timestamp gaps.")
-        X = np.stack([scaled_features[i - window_size:i] for i in targets]).astype(np.float32)
-        y = np.asarray(scaled_target).reshape(-1)[targets].astype(np.float32)
-        splits.append(WindowSplit(X, y, timestamps[targets], targets))
-    return *splits, skipped
-
-
-def prepare_data(path: Path = DATASET_PATH, mode: str = "univariate", window_size: int = 24,
-                 *, feature_scaler: MinMaxScaler | None = None,
-                 target_scaler: MinMaxScaler | None = None, saved_metadata: dict | None = None,
+def prepare_data(path: Path = DATASET_PATH, *,
+                 task: str = "workingday",
+                 mode: str = "univariate",
+                 encoding: str = "rpm",
+                 paa_factor: int = 1,
+                 saved_metadata: dict | None = None,
                  report: Callable[[str], None] = print) -> PreparedData:
+    task = validate_task(task)
     if mode not in FEATURES:
-        raise ValueError("Forecasting mode must be 'univariate' or 'multivariate'.")
-    positive_integer(window_size, "Window size")
-    report("Loading dataset and validating numeric values and hourly timestamps...")
+        raise ValueError("Mode must be 'univariate' or 'multivariate'.")
+    encoding = validate_encoding(encoding)
+    positive_integer(paa_factor, "PAA reduction factor")
+    if paa_factor > SEGMENT_HOURS // 2:
+        raise ValueError(f"PAA reduction factor must not exceed {SEGMENT_HOURS // 2}.")
+
+    report("Loading dataset and validating hourly records without modifying hour.csv...")
     frame, quality = load_dataset(path)
-    boundaries = split_boundaries(frame)
+    days, skipped_dates = extract_complete_days(frame)
+
     features = FEATURES[mode].copy()
+    dates = np.array([item[0] for item in days], dtype="U10")
+    rel_curves, anom_scores, anom_labels = _compute_causal_anomaly_profiles(days)
+    wd_labels = np.array([int(item[1]["workingday"].iloc[0]) for item in days], dtype=np.int32)
+    labels = wd_labels if task == "workingday" else anom_labels
+
+    raw_list = []
+    summary_rows = []
+    for idx, (dteday, group) in enumerate(days):
+        seg = group[features].to_numpy(dtype=np.float64)
+        if task == "anomaly":
+            # Replace raw volume with the causal relative-demand signal on channel 0 to isolate anomalies from annual trend.
+            seg[:, 0] = rel_curves[idx]
+        raw_list.append(seg)
+        split_name = "training" if idx < TRAIN_DAYS else ("validation" if idx < VALIDATION_END_DAYS else "testing")
+        summary_rows.append({
+            "segment_index": idx,
+            "dteday": dteday,
+            "split": split_name,
+            "workingday": int(group["workingday"].iloc[0]),
+            "holiday": int(group["holiday"].iloc[0]),
+            "weekday": int(group["weekday"].iloc[0]),
+            "season": int(group["season"].iloc[0]),
+            "max_weathersit": int(group["weathersit"].max()),
+            "severe_weather_hours": int((group["weathersit"] >= 3).sum()),
+            "total_cnt": int(group["cnt"].sum()),
+            "peak_cnt": int(group["cnt"].max()),
+            "anomaly_score": float(anom_scores[idx]),
+            "label": int(labels[idx]),
+        })
+
+    raw_segments = np.stack(raw_list).astype(np.float32)
+    daily_summary = pd.DataFrame(summary_rows)
+    boundaries = split_boundaries(dates, labels)
+
     if saved_metadata is not None:
-        if (saved_metadata.get("forecasting_mode") != mode or saved_metadata.get("features") != features
-                or saved_metadata.get("target") != TARGET or saved_metadata.get("window_size") != window_size):
-            raise ValueError("Saved preprocessing settings do not match the requested configuration.")
         if saved_metadata.get("dataset_quality", {}).get("sha256") != quality["sha256"]:
-            raise ValueError("Dataset has changed since training (SHA-256 mismatch); original test rows are required.")
-        if saved_metadata.get("boundaries") != boundaries:
-            raise ValueError("Saved chronological split boundaries do not match the dataset.")
-        if saved_metadata.get("scaling") != scaling_configuration():
-            raise ValueError("Unsupported saved scaling configuration.")
-        if feature_scaler is None or target_scaler is None:
-            raise ValueError("Loading requires both saved scalers; fitting replacements is forbidden.")
-    if (feature_scaler is None) != (target_scaler is None):
-        raise ValueError("Feature and target scalers must be supplied together.")
-    values = frame[features].to_numpy(dtype=np.float64)
-    targets = frame[[TARGET]].to_numpy(dtype=np.float64)
-    if feature_scaler is None:
-        report("Fitting feature and target MinMaxScalers on the first 13,000 rows only...")
-        feature_scaler = MinMaxScaler().fit(values[:TRAIN_END])
-        target_scaler = MinMaxScaler().fit(targets[:TRAIN_END])
-    else:
-        for scaler, count in ((feature_scaler, len(features)), (target_scaler, 1)):
-            if (not isinstance(scaler, MinMaxScaler) or getattr(scaler, "n_features_in_", None) != count
-                    or getattr(scaler, "n_samples_seen_", None) != TRAIN_END
-                    or scaler.clip or tuple(scaler.feature_range) != (0, 1)):
-                raise ValueError("Saved scaler is incompatible with training-only MinMax scaling.")
-        report("Reusing saved scalers without fitting...")
-    scaled_features = feature_scaler.transform(values)
-    scaled_target = target_scaler.transform(targets)
-    train, validation, test, skipped = generate_windows(frame, scaled_features, scaled_target, window_size)
+            raise ValueError("Dataset has changed since training (SHA-256 mismatch); original hour.csv is required.")
+        for field_name, current in (
+            ("task", task),
+            ("mode", mode),
+            ("encoding", encoding),
+            ("paa_factor", paa_factor),
+            ("features", features),
+            ("boundaries", boundaries),
+        ):
+            if saved_metadata.get(field_name) != current:
+                raise ValueError(f"Saved preprocessing field '{field_name}' disagrees with current configuration.")
+
+    t_start = time.perf_counter()
+    encoded = encode_batch(raw_segments, encoding=encoding, paa_factor=paa_factor)
+    encoding_seconds = float(time.perf_counter() - t_start)
+
+    image_size = int(encoded.shape[1])
+    encoding_stats = dataset_encoding_statistics(encoded, labels)
+
+    splits = []
+    for start, stop in ((0, TRAIN_DAYS), (TRAIN_DAYS, VALIDATION_END_DAYS), (VALIDATION_END_DAYS, len(days))):
+        indices = np.arange(start, stop, dtype=np.int64)
+        splits.append(
+            SegmentSplit(
+                X=encoded[start:stop],
+                raw_segments=raw_segments[start:stop],
+                y=labels[start:stop],
+                dates=dates[start:stop],
+                segment_indices=indices,
+            )
+        )
+    train_split, val_split, test_split = splits
+
     metadata = {
-        "dataset_path": str(Path(path).resolve()), "forecasting_mode": mode,
-        "features": features, "target": TARGET, "window_size": window_size,
-        "prediction_horizon_hours": 1, "boundaries": boundaries, "dataset_quality": quality,
-        "scaling": scaling_configuration(), "skipped_gap_windows": skipped,
-        "samples": {"training": len(train.y), "validation": len(validation.y), "testing": len(test.y)},
+        "dataset_path": str(Path(path).resolve()),
+        "task": task,
+        "task_label": TASKS[task]["label"],
+        "class_names": {str(k): v for k, v in TASKS[task]["class_names"].items()},
+        "mode": mode,
+        "features": features,
+        "encoding": encoding,
+        "encoding_label": ENCODING_SPECS[encoding]["label"],
+        "paa_factor": paa_factor,
+        "segment_hours": SEGMENT_HOURS,
+        "image_size": image_size,
+        "channels": int(encoded.shape[-1]),
+        "complete_days": len(days),
+        "skipped_incomplete_dates": skipped_dates,
+        "boundaries": boundaries,
+        "dataset_quality": quality,
+        "encoding_seconds": encoding_seconds,
+        "encoding_statistics": encoding_stats,
+        "samples": {
+            "training": int(len(train_split.y)),
+            "validation": int(len(val_split.y)),
+            "testing": int(len(test_split.y)),
+        },
     }
-    report(f"Dataset: {len(frame):,} rows; {quality['hourly_gaps']} gaps / {quality['missing_hours']} missing hours.")
-    for name in boundaries:
-        report(f"{name.capitalize()}: {boundaries[name]['rows']:,} rows, "
-               f"{metadata['samples'][name]:,} windows, {skipped[name]:,} windows skipped across gaps.")
-    return PreparedData(frame, train, validation, test, feature_scaler, target_scaler, metadata)
 
-
-def scaling_configuration() -> dict:
-    return {"type": "MinMaxScaler", "feature_range": [0, 1], "clip": False,
-            "fit_start": 0, "fit_stop": TRAIN_END}
+    report(
+        f"Dataset: {quality['rows']:,} hourly rows across {quality['unique_dates']} dates; "
+        f"{len(days)} complete 24-hour segments ({skipped_dates} incomplete dates skipped)."
+    )
+    report(
+        f"Encoded {len(days)} segments into {image_size}x{image_size}x{encoded.shape[-1]} "
+        f"{ENCODING_SPECS[encoding]['label']} images in {encoding_seconds:.3f}s."
+    )
+    for split_name, info in boundaries.items():
+        report(
+            f"{split_name.capitalize()}: {info['segments']} days ({info['first_date']} to {info['last_date']}), "
+            f"class 0={info['class_0_count']}, class 1={info['class_1_count']}."
+        )
+    return PreparedData(
+        frame=frame,
+        daily_summary=daily_summary,
+        train=train_split,
+        validation=val_split,
+        test=test_split,
+        encoding_stats=encoding_stats,
+        metadata=metadata,
+    )
 
 
 def save_preprocessed_data(data: PreparedData, model_name: str,
                            output_dir: Path = PRE_RESULT_DIR) -> dict[str, Path]:
-    """Keep inspected rows, scaled values, and the exact windows supplied to the CNN."""
+    """Persist daily segment summary, encoded 2D tensors, and metadata without overwriting runs."""
     directory = model_output_directory(output_dir, model_name)
     directory.mkdir(parents=True, exist_ok=True)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "_" + uuid4().hex[:8]
     prefix = f"{model_name}_{run_id}"
-    paths = {"cleaned": directory / f"{prefix}_cleaned.csv",
-             "scaled": directory / f"{prefix}_scaled.csv",
-             "windows": directory / f"{prefix}_windows.npz",
-             "metadata": directory / f"{prefix}_metadata.json"}
-    labels = np.empty(len(data.frame), dtype="U10")
-    for name, boundary in data.metadata["boundaries"].items():
-        labels[boundary["start"]:boundary["stop"]] = name
-    cleaned = data.frame.copy()
-    cleaned.insert(0, "row_index", np.arange(len(cleaned)))
-    cleaned.insert(1, "split", labels)
-    features = data.metadata["features"]
-    target = data.metadata["target"]
-    scaled = pd.DataFrame(data.feature_scaler.transform(data.frame[features].to_numpy(dtype=np.float64))
-                          .astype(np.float32), columns=features)
-    scaled.insert(0, "timestamp", data.frame.timestamp.to_numpy())
-    scaled.insert(0, "split", labels)
-    scaled.insert(0, "row_index", np.arange(len(scaled)))
-    scaled[f"target_{target}"] = data.target_scaler.transform(
-        data.frame[[target]].to_numpy(dtype=np.float64)).reshape(-1).astype(np.float32)
+    paths = {
+        "segments": directory / f"{prefix}_daily_segments.csv",
+        "windows": directory / f"{prefix}_encoded_images.npz",
+        "metadata": directory / f"{prefix}_metadata.json",
+    }
+
     arrays = {}
-    for name, split in (("train", data.train), ("val", data.validation), ("test", data.test)):
-        arrays[f"X_{name}"] = split.X
-        arrays[f"y_{name}"] = split.y
-        arrays[f"timestamps_{name}"] = split.timestamps.to_numpy(dtype="datetime64[ns]")
-        arrays[f"target_indices_{name}"] = split.target_indices
-    metadata = {**data.metadata, "model_name": model_name, "preprocessing_run": run_id,
-                "files": {key: path.name for key, path in paths.items()}}
+    for key, split in (("train", data.train), ("val", data.validation), ("test", data.test)):
+        arrays[f"X_{key}"] = split.X
+        arrays[f"raw_{key}"] = split.raw_segments
+        arrays[f"y_{key}"] = split.y
+        arrays[f"dates_{key}"] = split.dates
+        arrays[f"segment_indices_{key}"] = split.segment_indices
+
+    payload = {
+        **data.metadata,
+        "model_name": model_name,
+        "preprocessing_run": run_id,
+        "files": {key: path.name for key, path in paths.items()},
+    }
     written = []
     try:
-        for key, frame in (("cleaned", cleaned), ("scaled", scaled)):
-            with paths[key].open("x") as handle:
-                written.append(paths[key])
-                frame.to_csv(handle, index=False, date_format="%Y-%m-%d %H:%M:%S")
+        with paths["segments"].open("x", encoding="utf-8", newline="") as handle:
+            written.append(paths["segments"])
+            data.daily_summary.to_csv(handle, index=False)
         with paths["windows"].open("xb") as handle:
             written.append(paths["windows"])
             np.savez_compressed(handle, **arrays)
-        with paths["metadata"].open("x") as handle:
+        with paths["metadata"].open("x", encoding="utf-8") as handle:
             written.append(paths["metadata"])
-            json.dump(metadata, handle, indent=2, allow_nan=False)
+            json.dump(payload, handle, indent=2, allow_nan=False)
             handle.write("\n")
     except BaseException:
         for path in written:
