@@ -21,7 +21,10 @@ from src.preprocessing.encoding import (
     paa_reduce,
     pearson_feature_correlations,
 )
-from src.preprocessing.preprocess import DATASET_PATH, load_dataset, prepare_data
+from src.preprocessing.preprocess import (
+    DATASET_PATH, _compute_causal_anomaly_profiles, extract_complete_days,
+    load_dataset, prepare_data,
+)
 from src.train.evaluate import calculate_classification_metrics, save_numerical_results, EvaluationResult
 
 
@@ -139,6 +142,22 @@ class EncodingAndMetricsTests(unittest.TestCase):
         self.assertEqual(data.train.X.shape, (455, 24, 24, 1))
         self.assertEqual(data.validation.X.shape, (80, 24, 24, 1))
         self.assertEqual(data.test.X.shape, (120, 24, 24, 1))
+        self.assertEqual(data.metadata["encoding_statistics_split"], "training")
+        training_stats = dataset_encoding_statistics(data.train.X, data.train.y)
+        self.assertEqual(data.encoding_stats, training_stats)
+
+    def test_future_test_counts_do_not_change_earlier_anomaly_profiles(self) -> None:
+        frame, _ = load_dataset(DATASET_PATH)
+        days, _ = extract_complete_days(frame)
+        # Include the validation/test boundary and mutate a later test day in memory.
+        prefix = days[:541]
+        before = _compute_causal_anomaly_profiles(prefix)
+        altered = [(date, group.copy()) for date, group in prefix]
+        altered[540][1].loc[:, "cnt"] *= 10
+        after = _compute_causal_anomaly_profiles(altered)
+        for old, new in zip(before, after):
+            np.testing.assert_array_equal(old[:540], new[:540])
+        self.assertFalse(np.array_equal(before[0][540], after[0][540]))
 
 
 if __name__ == "__main__":

@@ -83,10 +83,14 @@ def train_model(model, data: PreparedData, epochs: int = 40, batch_size: int = 3
         restore_best_weights=True,
     )
     t_start = time.perf_counter()
+    # Bound tf.data's thread pool on machines with many visible CPU cores.
+    options = tf.data.Options()
+    options.threading.private_threadpool_size = 1
+    training = tf.data.Dataset.from_tensor_slices((data.train.X, data.train.y)).batch(batch_size).with_options(options)
+    validation = tf.data.Dataset.from_tensor_slices((data.validation.X, data.validation.y)).batch(batch_size).with_options(options)
     raw_history = model.fit(
-        data.train.X,
-        data.train.y,
-        validation_data=(data.validation.X, data.validation.y),
+        training,
+        validation_data=validation,
         epochs=epochs,
         batch_size=batch_size,
         shuffle=False,
@@ -336,6 +340,7 @@ def run_encoding_benchmark(path: Path = DATASET_PATH, *,
         "max_epochs": epochs,
         "batch_size": batch_size,
         "seed": seed,
+        "encoding_statistics_split": "training",
         "best_encoding_by_test_accuracy": str(comparison_df.loc[comparison_df["test_accuracy"].idxmax(), "encoding"]),
         "best_test_accuracy": float(comparison_df["test_accuracy"].max()),
         "mean_ts_to_matrix_seconds": float(comparison_df["ts_to_matrix_seconds"].mean()),

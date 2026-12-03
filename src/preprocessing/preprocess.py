@@ -171,7 +171,11 @@ def extract_complete_days(frame: pd.DataFrame) -> tuple[list[tuple[str, pd.DataF
 def _compute_causal_anomaly_profiles(days: list[tuple[str, pd.DataFrame]],
                                      warmup_train_days: int = 90,
                                      trailing_window: int = 90) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute causal relative-demand curves and anomaly labels without reading future test observations."""
+    """Build historical demand profiles; the first 60 training days use a 90-day warm-up.
+
+    Validation/test references contain only earlier complete days. The training
+    warm-up is retrospective and must not be described as an online detector.
+    """
     warmup_limit = min(warmup_train_days, TRAIN_DAYS)
     relative_curves = []
     max_daytime_scores = []
@@ -190,7 +194,7 @@ def _compute_causal_anomaly_profiles(days: list[tuple[str, pd.DataFrame]],
 
         counts = group["cnt"].to_numpy(dtype=np.float64)
         standardized = (counts - median) / iqr
-        # Center normal demand at 3.0 so positive surges and storm drops mirror Rahadian et al.'s voltage band.
+        # Experimental offset: MTF normal depends on this scale, unlike RPM/GAF.
         relative_curves.append(3.0 + standardized)
         daytime_score = float(np.max(np.abs(standardized[7:22])))
         max_daytime_scores.append(daytime_score)
@@ -297,7 +301,8 @@ def prepare_data(path: Path = DATASET_PATH, *,
     encoding_seconds = float(time.perf_counter() - t_start)
 
     image_size = int(encoded.shape[1])
-    encoding_stats = dataset_encoding_statistics(encoded, labels)
+    # Keep class-separation features independent of validation/test labels.
+    encoding_stats = dataset_encoding_statistics(encoded[:TRAIN_DAYS], labels[:TRAIN_DAYS])
 
     splits = []
     for start, stop in ((0, TRAIN_DAYS), (TRAIN_DAYS, VALIDATION_END_DAYS), (VALIDATION_END_DAYS, len(days))):
@@ -332,6 +337,15 @@ def prepare_data(path: Path = DATASET_PATH, *,
         "dataset_quality": quality,
         "encoding_seconds": encoding_seconds,
         "encoding_statistics": encoding_stats,
+        "encoding_statistics_split": "training",
+        "anomaly_profile": {
+            "trailing_complete_days": 90,
+            "retrospective_training_warmup_days": 60,
+            "warmup_reference_complete_days": 90,
+            "signal_offset": 3.0,
+            "daytime_hours_inclusive": [7, 21],
+            "threshold": 2.2,
+        },
         "samples": {
             "training": int(len(train_split.y)),
             "validation": int(len(val_split.y)),

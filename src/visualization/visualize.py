@@ -46,6 +46,7 @@ def _all_encoded_primary_images(data: PreparedData) -> np.ndarray:
 
 
 def _density_points(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate a fitted Gaussian at distinct pixel values (not an empirical density)."""
     values = np.unique(np.round(np.asarray(matrix, dtype=np.float64).reshape(-1), 4))
     mean = float(matrix.mean())
     sd = float(matrix.std(ddof=0))
@@ -95,7 +96,7 @@ def plot_distribution_and_images(data: PreparedData, encoding: str, output_path:
             ax_dist.scatter(x1, y1, color="#dc2626", s=20, label=class_1_name.lower())
             ax_dist.set_title(f"seg-{idx_0}/{idx_1} {enc_label} Distribution", fontsize=10, fontweight="bold")
             ax_dist.set_xlabel("Nilai matriks", fontsize=9)
-            ax_dist.set_ylabel("Densitas", fontsize=9)
+            ax_dist.set_ylabel("Densitas normal terpasang", fontsize=9)
             ax_dist.set_xlim(vmin - 0.08, vmax + 0.08)
             ax_dist.grid(alpha=0.22)
             ax_dist.legend(loc="best", fontsize=8, framealpha=0.9)

@@ -1,0 +1,9 @@
+task,feature,label,pearson_r,r_squared,p_value,interpretation
+workingday,delta_mean,r1 (delta_mean ~ accuracy),0.30005687178251045,0.09003412630390592,0.27722124860128794,Weak
+workingday,delta_sd,r2 (delta_sd ~ accuracy),0.4303881098882485,0.18523392513317907,0.10928982562071429,Moderate
+workingday,delta_count,r3 (delta_count ~ accuracy),0.2579525818277697,0.06653953447161222,0.353293731496204,Weak
+workingday,delta_l2,r4 (delta_l2 ~ accuracy),0.7152261983631607,0.5115485148250193,0.0027224169493191555,Strong
+anomaly,delta_mean,r1 (delta_mean ~ accuracy),0.7328043340782258,0.5370021920438319,0.0018857824653199181,Strong
+anomaly,delta_sd,r2 (delta_sd ~ accuracy),0.7133459213439255,0.5088624034980139,0.0028271015865996814,Strong
+anomaly,delta_count,r3 (delta_count ~ accuracy),0.6847388036877369,0.46886722927571306,0.004856462271492773,Moderate
+anomaly,delta_l2,r4 (delta_l2 ~ accuracy),0.7206203711818602,0.519293719362282,0.002439189119479637,Strong

@@ -1,140 +1,290 @@
 \documentclass[10pt,conference]{IEEEtran}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-\usepackage{times,amsmath,graphicx,booktabs,url}
+\usepackage{times,amsmath,amssymb,graphicx,booktabs,url}
 \graphicspath{{figures/}}
-\title{Visualisasi Citra 2D Deret Waktu (RPM, GADF, GASF, MTF) dan Analisis 2D-CNN pada Data Penyewaan Sepeda}
+% Row fragments use primitive input so file hooks cannot start a new table row.
+\makeatletter\let\InputTable\@@input\makeatother
+\input{generated/results.tex}
+\setcounter{dbltopnumber}{3}
+\renewcommand{\dbltopfraction}{0.95}
+\title{Visualisasi Citra 2D Deret Waktu dan Analisis CNN pada Data Penyewaan Sepeda: RPM, GADF, GASF, dan MTF}
 \author{\IEEEauthorblockN{Nathanael Gunawan (13524066) dan Audric Yusuf Maynard Simatupang (13524010)}
 \IEEEauthorblockA{Program Studi Teknik Informatika\\Sekolah Teknik Elektro dan Informatika, Institut Teknologi Bandung}}
 \begin{document}
 \maketitle
 \begin{abstract}
-Studi ini mengubah segmen harian 24 jam dari Bike Sharing Dataset (\texttt{hour.csv}, tidak dimodifikasi) menjadi citra $24\times24$ melalui \textit{Relative Position Matrix} (RPM), \textit{Gramian Angular Difference/Summation Field} (GADF/GASF), dan \textit{Markov Transition Field} (MTF), lalu mengklasifikasikannya dengan CNN 2D. Dua skenario diuji pada 655 hari lengkap dengan pembagian kronologis 455/80/120 hari: klasifikasi hari kerja lawan akhir pekan/libur dan deteksi hari anomali. Pada klasifikasi pola harian, RPM, GADF, dan GASF mencapai akurasi uji 99,17\%, sedangkan MTF Normal hanya 66,67\% karena citranya hampir seragam. Pada deteksi anomali, akurasi tertinggi 85,83\% dicapai MTF Normal dengan 6 \textit{bin}. Korelasi Pearson antara pemisahan fitur citra dan akurasi bernilai 0,74 untuk $\Delta L_2$ pada pola harian, dan 0,60 sampai 0,77 untuk seluruh fitur pada deteksi anomali. Label anomali dibuat dari aturan statistik, bukan label resmi dataset, dan hasil berasal dari satu \textit{seed} serta satu periode uji.
+Studi ini mengubah segmen harian 24 jam dari Bike Sharing Dataset menjadi citra $24\times24$ melalui Relative Position Matrix (RPM), Gramian Angular Difference/Summation Field (GADF/GASF), dan Markov Transition Field (MTF), kemudian mengklasifikasikannya dengan CNN 2D. Berkas hour.csv tetap utuh. Dari 731 tanggal, 655 hari lengkap dibagi secara kronologis menjadi 455 hari latih, 80 validasi, dan 120 uji. Dua tugas dianalisis: klasifikasi hari kerja terhadap akhir pekan/libur dengan label resmi, serta klasifikasi anomali berdasarkan aturan simpangan terhadap histori. Akurasi uji tertinggi masing-masing adalah \BestWorkingAccuracy\% dan \BestAnomalyAccuracy\% (\BestAnomalyName). Visualisasi memperlihatkan pita jam sibuk dan blok aktivitas siang hari, sedangkan fitur statistik serta jarak antar-citra membantu menjelaskan perbedaan representasi. Korelasi dihitung menggunakan fitur citra data latih dan akurasi uji; hasilnya bersifat eksploratif. Evaluasi memakai satu seed dan satu periode uji, serta label anomali buatan yang tidak menyatakan kejadian nyata.
 \end{abstract}
 \begin{IEEEkeywords}
-time-series, CNN 2D, image encoding, RPM, GAF, MTF, penyewaan sepeda.
+time-series, citra 2D, CNN, RPM, GAF, MTF, penyewaan sepeda.
 \end{IEEEkeywords}
 
 \section{Pendahuluan}
-Data penyewaan sepeda berupa deret waktu per jam dengan pola harian yang kuat. Pendekatan umum memasukkan deret 1D langsung ke model, sehingga hubungan antarwaktu hanya terlihat sebagai grafik garis. Chen dan Shi mengubah deret waktu menjadi \textit{Relative Position Matrix} sebelum diproses CNN~\cite{chen-shi-rpm}, sedangkan Rahadian dkk. membandingkan GADF, GASF, dan MTF serta menghubungkan fitur statistik citra dengan akurasi CNN melalui korelasi Pearson~\cite{rahadian}.
+Jumlah penyewaan sepeda per jam merupakan deret waktu yang memuat pola aktivitas harian. Grafik garis menunjukkan kapan permintaan naik dan turun, tetapi perbandingan hubungan antarpasangan jam dapat dibuat lebih eksplisit melalui citra dua dimensi. Chen dan Shi~\cite{chen-shi-rpm} menggunakan RPM untuk mengubah deret waktu menjadi citra, membandingkan kemiripan intra-kelas dan antar-kelas, kemudian memprosesnya dengan CNN. Rahadian dkk.~\cite{rahadian} membandingkan GADF, GASF, serta MTF dan menganalisis korelasi fitur statistik citra dengan akurasi CNN.
 
-Penelitian ini menerapkan kedua gagasan tersebut pada data penyewaan sepeda. Tujuannya: (1) memvisualisasikan segmen harian sebagai citra 2D dan membandingkan kemiripan intra-kelas dengan kontras antar-kelas, (2) menguji CNN 2D pada dua skenario klasifikasi, dan (3) menganalisis fitur citra yang paling berkaitan dengan akurasi.
+Kekurangan pengerjaan awal terletak pada representasi dan analisis citra 2D: CNN sebelumnya sudah ada dalam bentuk \texttt{Conv1D}, sedangkan keluaran dominannya berupa grafik deret dan prediksi. Revisi ini menambahkan tahap \textit{encoding} 1D ke 2D, visualisasi seperti contoh referensi, dan model \texttt{Conv2D}. RPM adalah transformasi data, sedangkan CNN adalah model pembelajarnya; keduanya menjalankan fungsi berbeda.
 
-\section{Dataset dan Persiapan Data}
-Data berasal dari \textit{Bike Sharing Dataset} (UCI) \cite{dataset} berisi 17.379 pengamatan per jam pada 731 tanggal (2011 sampai 2012). Berkas \texttt{data/hour.csv} dipakai apa adanya; pengujian otomatis memeriksa bahwa hash SHA-256 berkas tidak berubah.
+Tujuan studi ini adalah: (1) menampilkan pola citra pada beberapa hari dari kelas yang sama maupun berbeda; (2) membandingkan 15 konfigurasi encoding dengan CNN yang sama; dan (3) menghubungkan pemisahan statistik/spasial citra dengan hasil klasifikasi. Studi ini mengadaptasi gagasan kedua paper pada data sepeda, tanpa mengklaim reproduksi identik dataset atau hasil paper.
 
-Dataset memiliki 75 jeda temporal (165 jam hilang). Agar sumbu citra selalu bersesuaian dengan jam 00.00 sampai 23.00, hanya tanggal dengan 24 jam utuh yang dipakai, yaitu 655 hari. Sebanyak 76 tanggal tidak lengkap dilewati tanpa pengisian nilai buatan.
+\section{Dataset dan Rancangan Analisis}
+\subsection{Keutuhan Data dan Segmentasi}
+Sumber data adalah Bike Sharing Dataset dari UCI~\cite{dataset}, yaitu 17.379 baris per jam pada 731 tanggal selama 2011--2012. Sidik jari SHA-256 \texttt{data/hour.csv} diperiksa sebelum dan sesudah eksekusi. Semua pengolahan berlangsung di memori dan tidak menulis ulang CSV asli.
+
+Terdapat 75 jeda temporal dengan total 165 jam yang tidak tercatat. Agar koordinat citra $(i,j)$ selalu mengacu pada jam 00.00--23.00, hanya hari dengan 24 pengamatan lengkap yang digunakan. Hasilnya adalah 655 hari; 76 tanggal tidak lengkap dilewati tanpa imputasi atau injeksi nilai sintetis. Penghilangan tanggal ini berpotensi menimbulkan bias seleksi meskipun berkas sumber tetap utuh.
 
 \begin{table}[ht]
-\centering\caption{Pembagian kronologis dan jumlah kelas per bagian.}\label{tab:split}
+\centering
+\caption{Jumlah hari dan kelas pada split kronologis. L/K: libur atau akhir pekan/hari kerja; N/A: normal/anomali.}
+\label{tab:split}
+\small
 \begin{tabular}{lrrrrr}\toprule
-Bagian & Hari & Libur & Kerja & Normal & Anomali\\\midrule
-Latih (2011-01-01 s.d. 2012-06-08) & 455 & 147 & 308 & 338 & 117\\
-Validasi (2012-06-09 s.d. 2012-08-27) & 80 & 25 & 55 & 58 & 22\\
-Uji (2012-08-28 s.d. 2012-12-31) & 120 & 40 & 80 & 72 & 48\\\bottomrule
+Bagian & Hari & L & K & N & A\\\midrule
+Latih & 455 & 147 & 308 & 338 & 117\\
+Validasi & 80 & 25 & 55 & 58 & 22\\
+Uji & 120 & 40 & 80 & 72 & 48\\\bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Skenario 1 (pola harian).} Kelas 0 adalah akhir pekan atau libur dan kelas 1 hari kerja, mengikuti atribut \texttt{workingday} dataset.
+Rentang tanggal latih adalah 1 Januari 2011--8 Juni 2012; validasi 9 Juni--27 Agustus 2012; dan uji 28 Agustus--31 Desember 2012. Data tidak diacak antarbagian maupun antarepoch. Satu hari uji setara $100/120=0{,}83$ poin persentase akurasi.
 
-\textbf{Skenario 2 (anomali).} Dataset tidak menyediakan label anomali, sehingga label dibuat dari aturan statistik yang kausal. Untuk tiap hari, median dan rentang interkuartil per jam dihitung dari maksimal 90 hari sebelumnya dengan tipe hari yang sama. Hari dilabeli anomali jika simpangan terstandar maksimum pada jam 07.00 sampai 21.00 mencapai 2,2 atau lebih. Label ini adalah definisi kami dan bukan kebenaran dasar dari sumber data.
+\subsection{Dua Definisi Kelas}
+\textbf{Pola harian} (\texttt{workingday}). Kelas 0 adalah akhir pekan atau hari libur; kelas 1 adalah hari kerja menurut atribut resmi \texttt{workingday}. Masukan utama adalah deret \texttt{cnt} per jam. Eksperimen tambahan memakai empat kanal: \texttt{cnt}, temperatur, kelembapan, dan kecepatan angin, masing-masing dienkode secara terpisah.
 
-\section{Metode}
-\subsection{Pengubahan Deret Waktu menjadi Citra 2D}
-Setiap segmen 24 titik diubah menjadi matriks $24\times24$:
-\begin{itemize}
-\item \textbf{RPM:} setelah normalisasi $z$-score, elemen $M_{i,j}=x_j-x_i$ lalu diskalakan linear ke $[-1,1]$~\cite{chen-shi-rpm}.
-\item \textbf{GADF/GASF:} nilai diskalakan ke $[-1,1]$, sudut $\vartheta_i=\arccos(\tilde{x}_i)$, lalu $\sin(\vartheta_i-\vartheta_j)$ untuk GADF dan $\cos(\vartheta_i+\vartheta_j)$ untuk GASF~\cite{rahadian}.
-\item \textbf{MTF:} probabilitas transisi Markov orde satu antar \textit{bin}, dengan strategi \textit{uniform}, \textit{quantile}, dan \textit{normal} pada 2, 4, 6, dan 8 \textit{bin}. Total ada 15 konfigurasi encoding.
-\end{itemize}
+\textbf{Anomali} (\texttt{anomaly}). Dataset tidak memiliki label anomali resmi. Untuk hari $d$ dan jam $h$, kumpulkan tipe hari yang sama dari maksimal 90 \emph{hari lengkap} sebelumnya, bukan selalu 90 hari kalender. Dengan median $m_{d,h}$ dan rentang interkuartil $q_{d,h}$, definisikan
+\begin{align}
+z_{d,h}&=\frac{cnt_{d,h}-\max(m_{d,h},5)}{\max(q_{d,h},5)},\\
+y_d&=\mathbf{1}\!\left[\max_{h\in\{7,\ldots,21\}}|z_{d,h}|\ge2{,}2\right].
+\label{eq:anomaly}
+\end{align}
+Masukan encoding pada tugas ini adalah $x_{d,h}=3+z_{d,h}$. Offset 3 adalah pilihan desain, bukan atribut asli dataset; nilai ini memengaruhi MTF Normal yang memakai ambang tetap. Tidak ada anomali baru yang disisipkan ke data.
 
-\subsection{Fitur Citra dan Korelasi Pearson}
-Mengikuti~\cite{rahadian}, untuk tiap encoding dihitung selisih antar kelas pada rata-rata nilai matriks ($\Delta$Mean), simpangan baku ($\Delta$SD), dan jumlah nilai unik ($\Delta$Count). Mengikuti~\cite{chen-shi-rpm}, jarak Euclidean $L_2$ antar citra yang dinormalkan ke $[0,1]$ dihitung pada pasangan intra-kelas dan inter-kelas dari 40 sampel acak per kelas, dan $\Delta L_2$ adalah rata-rata inter dikurangi rata-rata intra. Korelasi Pearson $r$ antara tiap fitur dan akurasi uji dihitung pada 15 encoding.
+\textbf{Warm-up dan kausalitas.} Sebanyak 60 hari pertama data latih memakai profil dari 90 hari pertama data latih secara retrospektif. Setelah itu, termasuk seluruh validasi dan uji, referensi hanya berasal dari hari sebelumnya. Profil uji dapat memakai pengamatan hari uji yang sudah lewat, tanpa melatih ulang CNN. Dengan demikian, prosedur ini merupakan evaluasi bergulir setelah warm-up dan bukan detektor online yang sepenuhnya kausal sejak hari pertama. Aturan label dan citra sama-sama berasal dari jumlah penyewaan; ketergantungan ini membatasi makna akurasi anomali.
 
-\subsection{Arsitektur CNN 2D}
-Masukan $24\times24\times1$ melewati tiga blok Conv2D ($3\times3$, \textit{same padding}, ReLU) dengan 16, 32, dan 64 filter, masing-masing diikuti \textit{max pooling} $2\times2$, lalu \textit{Flatten}, Dense 128 (ReLU), dan keluaran sigmoid. Optimizer Adam (laju belajar $10^{-3}$), \textit{loss} \textit{binary cross-entropy}, \textit{batch} 32, maksimum 35 sampai 40 \textit{epoch}, \textit{early stopping} dengan \textit{patience} 10 dan pemulihan bobot terbaik, \textit{seed} 42, tanpa pengacakan data. Bagian uji tidak dipakai untuk pelatihan maupun pemilihan model.
+\section{Dasar Teori}
+\subsection{PAA dan Relative Position Matrix}
+Untuk satu deret $x=(x_0,\ldots,x_{n-1})$, normalisasi $z$-score adalah
+\begin{equation}
+z_i=\frac{x_i-\mu_x}{\sigma_x},\quad
+\mu_x=\frac{1}{n}\sum_i x_i,\quad
+\sigma_x^2=\frac{1}{n}\sum_i(x_i-\mu_x)^2.
+\end{equation}
+Jika $\sigma_x$ mendekati nol, deret normalisasi diisi nol. Piecewise Aggregate Approximation (PAA) mereduksi deret melalui rerata blok dengan faktor $k$:
+\begin{equation}
+\bar z_p=\frac{1}{|B_p|}\sum_{i\in B_p}z_i,\quad
+B_p=\{pk,\ldots,\min((p+1)k,n)-1\}.
+\end{equation}
+Jumlah blok adalah $m=\lceil n/k\rceil$; blok terakhir dapat lebih pendek. Eksperimen utama memakai $n=24$ dan $k=1$, sehingga tidak ada reduksi atau perataan antarkelompok jam.
 
-\section{Hasil dan Pembahasan}
-\subsection{Visualisasi Citra 2D}
-Gambar~\ref{fig:grid} menampilkan deret 24 jam serta citra RPM, GADF, GASF, dan MTF untuk dua hari libur (kolom 1 dan 2) dan dua hari kerja (kolom 3 dan 4). Citra hari yang sama kelasnya tampak serupa (kemiripan intra-kelas), sedangkan citra antar kelas berbeda struktur. Pada hari kerja, lonjakan sekitar jam 08.00 dan 17.00 dengan penurunan di tengah hari membentuk pola pita silang pada indeks jam tersebut. Pada hari libur, permintaan naik landai dan mencapai puncak di tengah hari sehingga citra didominasi satu blok terpusat.
+Mengikuti gagasan RPM Chen dan Shi~\cite{chen-shi-rpm}, hitung selisih relatif terhadap waktu baris:
+\begin{align}
+D_{ij}&=\bar z_j-\bar z_i,\\
+R_{ij}&=2\frac{D_{ij}-D_{\min}}{D_{\max}-D_{\min}}-1.
+\label{eq:rpm}
+\end{align}
+Jika rentang $D$ nol, $R$ diisi nol. Paper memakai citra abu-abu 0--255; implementasi ini memakai skala linear $[-1,1]$ untuk masukan CNN. RPM bersifat anti-simetris, $R_{ij}=-R_{ji}$, dengan diagonal nol dan mean nol. Posisi pita memperlihatkan pasangan jam dengan perbedaan relatif besar. Skala absolut dan offset deret hilang dalam normalisasi per segmen.
 
-\begin{figure*}[t]
-\centering\includegraphics[width=.8\textwidth]{intra_inter_class_grid.pdf}
-\caption{Deret 24 jam dan citra RPM, GADF, GASF, MTF Uniform 4, dan MTF Quantile 4 untuk dua hari libur (kolom 1 dan 2) dan dua hari kerja (kolom 3 dan 4).}\label{fig:grid}
+\subsection{Gramian Angular Fields}
+GADF dan GASF memakai normalisasi min--max dan pemetaan sudut~\cite{rahadian}:
+\begin{align}
+u_i&=2\frac{x_i-x_{\min}}{x_{\max}-x_{\min}}-1,\qquad
+\phi_i=\arccos(u_i),\\
+G^{\mathrm{D}}_{ij}&=\sin(\phi_i-\phi_j),\qquad
+G^{\mathrm{S}}_{ij}=\cos(\phi_i+\phi_j).
+\end{align}
+Deret konstan dipetakan ke $u_i=0$. Nilai kedua matriks berada di $[-1,1]$. GADF anti-simetris sehingga mean seluruh matriks nol; GASF simetris dan dapat mempunyai mean berbeda antarderet. Karena itu mean saja tidak dapat memisahkan kelas pada GADF. Sudut dibentuk dari amplitudo ternormalisasi, bukan dari jam; koordinat citra tetap mengikuti urutan waktu.
+
+\subsection{Markov Transition Field}
+Setiap $x_i$ dimasukkan ke bin $b_i\in\{1,\ldots,B\}$. Strategi \textit{uniform} memakai interval sama lebar antara minimum dan maksimum segmen. Strategi \textit{quantile} memakai kuantil sampel; tepi bin yang berulang digabung. Strategi \textit{normal} memakai tepi tetap $\Phi^{-1}(r/B)$ untuk $r=1,\ldots,B-1$, dengan $\Phi$ fungsi distribusi normal standar, yang diterapkan langsung ke nilai masukan.
+
+Hitung frekuensi dan probabilitas transisi orde satu:
+\begin{align}
+C_{ab}&=\sum_{t=0}^{n-2}\mathbf1[b_t=a,\ b_{t+1}=b],\\
+P_{ab}&=\frac{C_{ab}}{\sum_v C_{av}},\qquad F_{ij}=P_{b_i,b_j}.
+\end{align}
+Baris tanpa transisi diberi probabilitas nol. Untuk segmen konstan digunakan satu bin efektif. Nilai $F$ berada di $[0,1]$; warna MTF menyatakan peluang transisi antarbin dan bukan selisih jumlah sepeda. Dipakai $B\in\{2,4,6,8\}$ untuk tiga strategi, sehingga terdapat 12 varian MTF. Bersama RPM, GADF, GASF, totalnya 15 encoding. Ini berbeda dari konfigurasi bin pada paper Rahadian dkk.
+
+\subsection{Statistik Matriks dan Jarak Citra}
+Untuk citra $A$ dengan $N=m^2$ piksel, definisikan
+\begin{align}
+\mu_A&=\frac{1}{N}\sum_{ij}A_{ij},\\
+s_A&=\sqrt{\frac{1}{N}\sum_{ij}(A_{ij}-\mu_A)^2},\\
+c_A&=\left|\{\operatorname{round}(A_{ij},5):i,j\}\right|.
+\end{align}
+Count $c_A$ adalah banyak \emph{nilai berbeda}, bukan jumlah piksel, warna RGB, atau nilai yang hanya muncul satu kali. Pembulatan lima desimal mengurangi sensitivitas terhadap galat bilangan pecahan. Untuk fitur $f\in\{\mu,s,c\}$, hitung rerata per kelas $\bar f_c$ dan $\Delta f=|\bar f_0-\bar f_1|$.
+
+Sebelum mengukur kemiripan spasial, setiap citra dinormalkan ke $[0,1]$, dengan citra konstan dipetakan ke nol. Jarak Euclidean mengikuti gagasan Chen dan Shi~\cite{chen-shi-rpm}:
+\begin{equation}
+d(A,B)=\sqrt{\sum_{ij}(\hat A_{ij}-\hat B_{ij})^2}.
+\end{equation}
+Dari maksimal 40 sampel acak per kelas (seed 42), hitung rerata pasangan berbeda dalam kelas 0 ($d_0$), dalam kelas 1 ($d_1$), dan antarkelas ($d_{01}$). Pemisahan dirangkum sebagai
+\begin{equation}
+\Delta L_2=d_{01}-\tfrac12(d_0+d_1).
+\end{equation}
+Semua statistik pemisahan memakai \emph{data latih saja}. Mean/SD/Count mengabaikan letak piksel, sedangkan $L_2$ mempertahankan informasi posisi. Pada eksperimen multivariat, statistik pemisahan dilaporkan untuk kanal \texttt{cnt}.
+
+\subsection{Korelasi Pearson}
+Pasangkan fitur pemisahan $f_e$ dan akurasi uji $a_e$ dari setiap encoding $e=1,\ldots,15$:
+\begin{equation}
+r=\frac{\sum_e(f_e-\bar f)(a_e-\bar a)}
+{\sqrt{\sum_e(f_e-\bar f)^2\sum_e(a_e-\bar a)^2}}.
+\end{equation}
+Korelasi dihitung pada presisi penuh, bukan dari tabel yang telah dibulatkan. Nilai $r$ mengukur hubungan linear lintas encoding. Nilai $p$ dua sisi tidak membuktikan hubungan sebab-akibat; 12 varian MTF saling berkerabat, dan empat fitur pada dua tugas menimbulkan pengujian berganda. Tidak dilakukan koreksi multipel, sehingga nilai $p$ diperlakukan sebagai indikator eksploratif.
+
+\subsection{Konvolusi, Pooling, dan Klasifikasi}
+Konvolusi dengan masukan $X$, kernel $K$, bias $b$, dan kanal keluaran $q$ adalah
+\begin{equation}
+A_{ijq}=\operatorname{ReLU}\!\left(b_q+
+\sum_{a,b,c}K_{abcq}X_{i+a,j+b,c}\right),
+\end{equation}
+dengan penyesuaian indeks dan padding pada batas citra. ReLU adalah $\max(0,x)$. Max pooling mengambil nilai maksimum setiap jendela $2\times2$; \textit{Flatten} menyusun fitur menjadi vektor. Lapisan padat terakhir menghasilkan skor $p=1/(1+e^{-s})$, dan prediksi kelas 1 dibuat jika $p\ge0{,}5$.
+
+Binary cross-entropy yang diminimalkan adalah
+\begin{equation}
+\mathcal L=-\frac1{N_d}\sum_{d=1}^{N_d}
+[y_d\log p_d+(1-y_d)\log(1-p_d)].
+\end{equation}
+CNN menerima matriks angka satu kanal, bukan gambar RGB dari colormap. Untuk multivariat, empat matriks ditumpuk sebagai kanal. Oleh karena itu mengganti colormap visualisasi tidak mengganti masukan model.
+
+\section{Prosedur Eksperimen}
+Arsitektur yang sama digunakan untuk seluruh encoding: masukan $24\times24\times C$, tiga Conv2D dengan 16, 32, dan 64 filter $3\times3$, \textit{same padding}, dan ReLU, masing-masing diikuti MaxPooling $2\times2$. Resolusi menjadi $24\to12\to6\to3$. Setelah Flatten, digunakan Dense 128/ReLU dan Dense 1/sigmoid. Arsitektur ini mengadaptasi prinsip CNN pada paper; bukan salinan arsitektur lengkap RPMCNN asli.
+
+Pelatihan memakai Adam dengan laju belajar $10^{-3}$, batch 32, maksimum 35 epoch, seed 42, dan tanpa pengacakan. Early stopping memantau loss validasi dengan patience 10 dan memulihkan bobot epoch terbaik. Operasi TensorFlow deterministik diaktifkan pada run notebook; versi pustaka dan konfigurasi thread dicatat di \texttt{docs/results/run\_metadata.json}. Bagian uji tidak digunakan untuk optimasi bobot atau penentuan epoch.
+
+Akurasi, balanced accuracy, F1 kelas 1, ROC-AUC, serta hitungan konfusi disimpan. Balanced accuracy adalah rerata recall kedua kelas; ini membantu menilai model saat kelas tidak seimbang. Baseline selalu memilih kelas mayoritas mencapai 66,67\% pada pola harian atau 60,00\% pada anomali, dengan balanced accuracy 50\%. Peringkat encoding pada uji bersifat deskriptif setelah eksperimen dan bukan bukti prosedur pemilihan model yang bebas bias.
+
+\section{Hasil dan Insight Visual}
+\subsection{Kemiripan Intra-Kelas dan Kontras Antar-Kelas}
+Gambar~\ref{fig:grid} menampilkan deret asli dan lima encoding untuk dua contoh setiap kelas dari data latih. Sampel dipilih berdasarkan posisi tetap pada urutan kelas, tanpa mempertimbangkan hasil prediksi. Pemilihan ini memudahkan perbandingan dan tidak dimaksudkan sebagai representasi semua hari.
+
+Pada contoh hari kerja, permintaan meningkat di sekitar pagi dan sore. Pada RPM, jam dengan nilai lebih tinggi dibanding jam lain menjadi pita vertikal terang dan pita horizontal gelap, karena tanda $x_j-x_i$ berubah saat indeks ditukar. Dua periode sibuk membentuk struktur silang ganda. Pada contoh libur/akhir pekan, permintaan siang--sore lebih lebar sehingga membentuk blok yang lebih luas. Pola ini konsisten dengan dugaan aktivitas komuter dan rekreasi, tetapi tujuan perjalanan pengguna tidak tersedia untuk membuktikannya.
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.78\textwidth]{intra_inter_class_grid.pdf}
+\caption{Adaptasi perbandingan intra/inter-kelas Chen dan Shi: dua hari libur/akhir pekan (kiri) dan dua hari kerja (kanan). Baris teratas adalah deret 24 jam; baris berikutnya RPM, GADF, GASF, MTF Uniform 4, dan MTF Quantile 4. Bilah warna per baris menyatakan nilai encoding, bukan jumlah penyewaan.}
+\label{fig:grid}
 \end{figure*}
 
-Gambar~\ref{fig:anom} menampilkan distribusi nilai matriks dan citra GADF untuk hari normal dan anomali. Sifat anti-simetris GADF membuat rata-rata matriks mendekati nol pada kedua kelas, sehingga perbedaan terlihat pada sebaran nilai dan pola warna, bukan pada rata-rata.
+GADF menampilkan hubungan sudut dengan tanda berlawanan pada dua sisi diagonal, sementara GASF menghasilkan citra simetris. MTF Uniform membentuk blok menurut level permintaan, sedangkan Quantile lebih menekankan urutan relatif level. Kesamaan visual antarsampel satu kelas mendukung pembacaan pola, tetapi variasi musim, cuaca, dan kalender masih dapat mengubah bentuk harian.
 
-\begin{figure*}[t]
-\centering\includegraphics[width=.8\textwidth]{gadf_anomaly_dist.pdf}
-\caption{Distribusi nilai matriks dan citra GADF untuk hari normal dan anomali.}\label{fig:anom}
+\subsection{Distribusi dan Citra GADF Pola Harian}
+Gambar~\ref{fig:wd-dist} mendampingi citra dengan kurva normal yang dipasang menggunakan mean dan SD matriks. Titik kurva dievaluasi pada nilai matriks berbeda. Kurva ini mengikuti gaya visual referensi; ia bukan histogram atau estimasi densitas empiris, dan tidak membuktikan distribusi piksel normal. SD kecil secara matematis menghasilkan kurva yang lebih sempit dan tinggi.
+
+Mean GADF mendekati nol pada kedua kelas karena anti-simetri. Karena itu perbedaan bentuk aktivitas lebih layak dibaca melalui penyebaran nilai serta letak pita daripada pergeseran mean. Dua citra dapat mempunyai distribusi nilai yang mirip tetapi posisi piksel berbeda; statistik skalar saja belum cukup menjelaskan klasifikasi.
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.86\textwidth]{gadf_workingday_dist.pdf}
+\caption{Kurva normal terpasang dan citra GADF pola harian. Setiap baris memasangkan dua tanggal latih berbeda, dipilih pada awal/tengah/akhir urutan kelas. Skala warna $[-1,1]$ tetap antarcitra.}
+\label{fig:wd-dist}
 \end{figure*}
 
-\subsection{Akurasi CNN 2D}
-Tabel~\ref{tab:acc} merangkum hasil pada 120 hari uji. Pada pola harian, RPM, GADF, dan GASF sama-sama mencapai 99,17\% (1 kesalahan dari 120). Menambahkan temperatur, kelembapan, dan kecepatan angin sebagai kanal tambahan pada RPM tidak membantu (97,50\%). Seluruh MTF \textit{uniform} dan \textit{quantile} berada pada 94,17\% sampai 98,33\%. Keempat MTF \textit{normal} hanya 66,67\% dengan \textit{balanced accuracy} 50\%, yaitu setara selalu menebak kelas mayoritas. Penyebabnya, tepi \textit{bin} berdasar kuantil normal baku diterapkan langsung pada jumlah penyewaan yang bernilai puluhan sampai ratusan, sehingga hampir semua titik jatuh ke \textit{bin} yang sama dan citra menjadi seragam ($\Delta$Mean, $\Delta$SD, dan $\Delta L_2$ bernilai nol).
+\subsection{GADF dan GASF pada Skenario Anomali}
+Gambar~\ref{fig:anom-gadf} dan~\ref{fig:anom-gasf} menunjukkan tiga pasangan contoh normal/anomali dari data latih. Pasangan tersebut berasal dari tanggal berbeda, bukan duplikasi satu hari dengan anomali sintetis. Label anomali menyatakan penyimpangan menurut Persamaan~\eqref{eq:anomaly}; warna citra sendiri bukan label anomali.
 
-\begin{table}[ht]
-\centering\caption{Akurasi uji (\%) CNN 2D; B-Acc adalah \textit{balanced accuracy}.}\label{tab:acc}
-\begin{tabular}{llrr}\toprule
-Skenario & Encoding & Akurasi & B-Acc\\\midrule
-Pola harian & RPM & 99,17 & 98,75\\
-Pola harian & GADF & 99,17 & 98,75\\
-Pola harian & GASF & 99,17 & 98,75\\
-Pola harian & RPM multivariat & 97,50 & 97,50\\
-Pola harian & MTF Normal 2/4/6/8 & 66,67 & 50,00\\
-Anomali & RPM & 72,50 & 68,40\\
-Anomali & GADF & 75,83 & 72,22\\
-Anomali & MTF Normal 6 & 85,83 & 84,03\\\bottomrule
+Lonjakan atau penurunan relatif yang ekstrem pada satu jam dapat memperlebar rentang min--max dan mengompresi variasi jam lain ke rentang warna yang sempit. Akibatnya citra bisa didominasi satu warna dengan pita kontras pada jam tertentu. Pada GADF, mean tetap nol sehingga perubahan ini terutama tampak melalui SD dan lokasi pita. Pada GASF, mean dapat bergeser serta struktur simetrisnya menghasilkan kontras berbeda, tetapi tidak setiap pasangan harus menunjukkan arah pergeseran yang sama.
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.86\textwidth]{gadf_anomaly_dist.pdf}
+\caption{Kurva normal terpasang dan citra GADF pada sinyal permintaan relatif $3+z$. Mean GADF nol pada kedua kelas; kurva dan pola spasial memberi informasi yang berbeda.}
+\label{fig:anom-gadf}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.86\textwidth]{gasf_anomaly_dist.pdf}
+\caption{Kurva normal terpasang dan citra GASF untuk kelas normal/anomali. GASF simetris dan mean-nya tidak harus nol. Label pada gambar berasal dari aturan statistik, bukan peristiwa yang diverifikasi.}
+\label{fig:anom-gasf}
+\end{figure*}
+
+Normalisasi per segmen membuat RPM/GAF relatif tahan terhadap perubahan level, tetapi juga membuang informasi absolut yang dibutuhkan untuk meniru ambang anomali. Hari sepi dan hari ramai dengan bentuk yang sama dapat menghasilkan citra yang sama. Ini menjelaskan mengapa encoding yang baik untuk klasifikasi bentuk harian belum tentu terbaik untuk anomali berbasis amplitudo relatif terhadap histori.
+
+\subsection{Evaluasi CNN pada 15 Encoding}
+Tabel~\ref{tab:acc} memuat seluruh konfigurasi, menggunakan angka dari satu eksekusi notebook yang juga menghasilkan gambar laporan. RPM memperoleh \RPMWorkingAccuracy\%, GADF \GADFWorkingAccuracy\%, dan GASF \GASFWorkingAccuracy\% pada pola harian. RPM empat kanal memperoleh \MultiAccuracy\% (balanced accuracy \MultiBalanced\%); satu percobaan ini belum membuktikan bahwa menambah cuaca selalu membantu atau merugikan.
+
+\begin{table*}[!t]
+\centering
+\caption{Evaluasi 120 hari uji untuk seluruh encoding univariat (\%). B-Acc: balanced accuracy; F1: kelas 1. Angka berasal dari CSV hasil notebook, bukan angka paper.}
+\label{tab:acc}
+\small
+\begin{tabular}{lrrrrrr}\toprule
+& \multicolumn{3}{c}{Pola harian: kelas 1 = hari kerja} & \multicolumn{3}{c}{Anomali: kelas 1 = anomali}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Encoding & Akurasi & B-Acc & F1 & Akurasi & B-Acc & F1\\\midrule
+\InputTable{generated/accuracy_rows.tex}
+\bottomrule
 \end{tabular}
-\end{table}
+\end{table*}
 
-Deteksi anomali jauh lebih sulit: RPM dan GADF hanya 72,50\% dan 75,83\%, sedangkan sebagian MTF \textit{quantile} berada di 65,00\% sampai 70,83\%. Sebaliknya, MTF Normal dengan 4, 6, dan 8 \textit{bin} mencapai 84,17\%, 85,83\%, dan 80,83\%. Pada skenario ini sinyal masukan adalah indeks permintaan relatif yang berpusat di 3,0, sehingga tepi \textit{bin} normal baku jatuh di sekitar nilai data dan lonjakan atau anjlokan melintasi \textit{bin}. Hal ini menunjukkan bahwa pemilihan encoding bergantung pada skala dan sifat data, bukan ada satu encoding yang selalu terbaik.
+Pada \texttt{cnt} mentah, MTF Normal menerapkan tepi kuantil normal standar di sekitar nol pada hitungan positif yang umumnya jauh lebih besar. Banyak segmen masuk satu bin dan menghasilkan citra seragam. Model dapat berhenti pada prediksi kelas mayoritas; akurasi yang tampak cukup tinggi perlu dibaca bersama balanced accuracy. Untuk bin lebih banyak, beberapa hitungan kecil masih dapat masuk bin lain, sehingga tidak semua fitur setiap varian harus persis nol.
 
-\subsection{Fitur Citra dan Korelasi Pearson}
+Pada tugas anomali, akurasi tertinggi run ini adalah \BestAnomalyAccuracy\% dengan balanced accuracy \BestAnomalyBalanced\% pada \BestAnomalyName. Sinyal $3+z$ memungkinkan sebagian penurunan melintasi ambang bin normal standar, sehingga informasi level tersisa. Hasil ini bergantung pada offset 3 dan ambang label 2,2; belum dilakukan pengujian sensitivitas. Penyebutan ``tertinggi'' merujuk peringkat setelah melihat hasil uji, tanpa klaim sebagai estimasi bebas bias bagi model yang dipilih.
+
+\subsection{Pemisahan Citra dan Korelasi dengan Akurasi}
+Gambar~\ref{fig:l2} membandingkan jarak citra latih dan akurasi uji untuk enam konfigurasi. Ketika jarak antar-kelas lebih besar daripada intra-kelas, bentuk citra lebih terpisah pada metrik $L_2$. Metrik tersebut mempertimbangkan posisi piksel, berbeda dari Mean/SD/Count. Akan tetapi pemisahan besar tidak menjamin akurasi tertentu karena CNN juga dipengaruhi ukuran sampel, regularisasi, serta optimasi.
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.92\textwidth]{l2_and_accuracy_bars.pdf}
+\caption{Jarak intra/inter-kelas pada data latih (kiri) dan akurasi uji pola harian (kanan), diadaptasi dari perbandingan jarak dan klasifikasi Chen dan Shi. Garis putus-putus menyatakan baseline mayoritas uji.}
+\label{fig:l2}
+\end{figure*}
+
 \begin{table}[ht]
-\centering\caption{Korelasi Pearson $r$ antara fitur citra dan akurasi uji pada 15 encoding ($p$ pada kurung).}\label{tab:pearson}
+\centering
+\caption{Pearson $r$ dan nilai $p$ dua sisi (dalam kurung), 15 encoding per tugas. Fitur citra hanya dihitung dari data latih.}
+\label{tab:pearson}
+\small
 \begin{tabular}{lrr}\toprule
 Fitur & Pola harian & Anomali\\\midrule
-$\Delta$Mean & 0,29 (0,290) & 0,76 (0,001)\\
-$\Delta$SD & 0,44 (0,105) & 0,75 (0,001)\\
-$\Delta$Count & 0,22 (0,427) & 0,60 (0,019)\\
-$\Delta L_2$ & 0,74 (0,002) & 0,77 (0,001)\\\bottomrule
+\InputTable{generated/pearson_rows.tex}
+\bottomrule
 \end{tabular}
 \end{table}
 
-Pada pola harian, hanya $\Delta L_2$ berkorelasi signifikan dengan akurasi ($r=0{,}74$); fitur statistik skalar lemah sampai sedang dan tidak signifikan, dengan urutan $\Delta$SD $>$ $\Delta$Mean $>$ $\Delta$Count. Ini wajar karena RPM, GADF, dan GASF memiliki $\Delta$Mean atau $\Delta$SD kecil tetapi tetap berakurasi tinggi: perbedaan kelasnya terletak pada \textit{posisi} piksel (jam sibuk), yang hanya ditangkap oleh $\Delta L_2$. Pada anomali, keempat fitur berkorelasi sedang sampai kuat ($r$ 0,60 sampai 0,77) dan signifikan. Perlu dicatat bahwa $n=15$ encoding yang tidak independen (banyak varian MTF berkerabat), sehingga nilai $p$ ini bersifat indikatif.
+Pada pola harian, korelasi $\Delta L_2$ adalah \WorkingLTwoR, dibanding \WorkingMeanR\ untuk $\Delta$Mean, \WorkingSDR\ untuk $\Delta$SD, dan \WorkingCountR\ untuk $\Delta$Count. Pada anomali, korelasi masing-masing fitur adalah \AnomalyMeanR, \AnomalySDR, \AnomalyCountR, dan \AnomalyLTwoR. Angka ini tidak harus mengikuti urutan pada paper karena dataset, definisi kelas, split, dan skala masukan berbeda.
 
-\begin{figure*}[t]
-\centering\includegraphics[width=.85\textwidth]{pearson_regression.pdf}
-\caption{Regresi linear fitur citra terhadap akurasi uji untuk pola harian (baris atas) dan anomali (baris bawah).}\label{fig:pearson}
+Gambar~\ref{fig:pearson} memperlihatkan regresi dan sebaran 15 titik. Sebagian korelasi dapat didorong oleh kelompok MTF Normal yang degeneratif pada \texttt{cnt}, sementara varian lain berkumpul di akurasi tinggi. Karena itu korelasi keseluruhan belum membuktikan bahwa fitur dapat mengurutkan encoding yang kinerjanya berdekatan. Korelasi dengan uji dipakai untuk penjelasan setelah eksperimen; mekanisme seleksi encoding perlu diuji pada periode atau dataset baru.
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.94\textwidth]{pearson_regression.pdf}
+\caption{Regresi fitur pemisahan citra latih terhadap akurasi uji: pola harian (atas) dan anomali (bawah). Nilai $r$ dan $p$ ditampilkan untuk tiap fitur; hasil bersifat eksploratif.}
+\label{fig:pearson}
 \end{figure*}
 
-\begin{figure*}[t]
-\centering\includegraphics[width=.85\textwidth]{l2_and_accuracy_bars.pdf}
-\caption{(a) Jarak $L_2$ intra-kelas dan inter-kelas, (b) akurasi uji untuk enam encoding pada pola harian.}\label{fig:l2}
+\subsection{Aktivasi CNN dan Evaluasi Kesalahan}
+Gambar~\ref{fig:fmap} memperlihatkan input RPM dari satu hari uji setiap kelas serta kanal dengan rerata aktivasi absolut tertinggi pada tiap blok. Resolusi berkurang dari $24\times24$ menjadi $12\times12$ lalu $6\times6$ sebelum pooling berikutnya. Peta ini menunjukkan respons internal terhadap pola citra, tetapi bukan atribusi kepentingan atau bukti bahwa satu filter secara khusus mengenali aktivitas komuter. Skala warna aktivasi ditetapkan terpisah untuk tiap peta.
+
+Pada uji model RPM, matriks konfusi berisi TN=\RPMTN, FP=\RPMFP, FN=\RPMFN, dan TP=\RPMTP\ untuk kelas positif hari kerja. Histogram skor memperlihatkan pemisahan probabilitas menurut label aktual; kalibrasi belum dievaluasi. Notebook juga menampilkan tanggal prediksi yang salah sehingga pola kesalahan dapat ditelusuri tanpa menebak peristiwa penyebabnya.
+
+\begin{figure*}[!t]
+\centering\includegraphics[width=.94\textwidth]{conv2d_feature_maps.pdf}
+\par\medskip
+\includegraphics[width=.78\textwidth]{training_curves.pdf}
+\caption{Atas: dua input RPM uji, aktivasi tiga lapisan Conv2D, matriks konfusi, dan histogram skor uji. Bawah: kurva loss/akurasi latih dan validasi; garis vertikal menunjukkan epoch dengan loss validasi terendah. Peta aktivasi adalah respons model, bukan peta kepentingan kausal.}
+\label{fig:fmap}
 \end{figure*}
 
-\subsection{Waktu Komputasi}
-Konversi 655 segmen menjadi citra rata-rata memerlukan sekitar 0,44 detik per encoding, sedangkan pelatihan dan evaluasi satu CNN sekitar 22 detik pada pola harian (sekitar 11 detik pada anomali). Menyaring encoding lewat fitur citra sebelum melatih CNN karenanya dapat menghemat sekitar 98\% waktu per encoding yang disingkirkan, dengan syarat fitur tersebut memang cukup prediktif. Angka waktu bergantung pada perangkat CPU yang dipakai.
+Bagian bawah Gambar~\ref{fig:fmap} menunjukkan loss dan akurasi latih/validasi. Garis vertikal menunjukkan epoch dengan loss validasi terendah yang bobotnya dipakai pada evaluasi uji. Kurva ini membantu memeriksa optimasi dan kemungkinan overfitting, tetapi satu split validasi belum mengukur ketahanan terhadap perubahan periode.
 
-\subsection{Peta Fitur Conv2D}
-Gambar~\ref{fig:fmap} menunjukkan aktivasi tiga lapisan konvolusi pada citra RPM satu hari libur dan satu hari kerja, beserta matriks konfusi dan distribusi probabilitas. Lapisan awal merespons tepi pola pita jam sibuk, dan lapisan lebih dalam merangkum pola tersebut dalam resolusi lebih kasar.
+\subsection{Waktu Komputasi dan Makna Penghematan}
+Rerata waktu encoding 655 hari adalah \WorkingEncodingSeconds\ detik per konfigurasi untuk pola harian dan \AnomalyEncodingSeconds\ detik untuk anomali; rerata pembangunan, pelatihan, serta inferensi CNN masing-masing \WorkingCNNSeconds\ dan \AnomalyCNNSeconds\ detik. Nilai ini bergantung pada perangkat dan implementasi. Pengukuran tidak mencakup pembacaan/penyiapan histori, statistik pemisahan, penulisan hasil, atau rendering gambar.
 
-\begin{figure*}[t]
-\centering\includegraphics[width=.85\textwidth]{conv2d_feature_maps.pdf}
-\caption{Peta fitur Conv2D, matriks konfusi, dan distribusi probabilitas uji.}\label{fig:fmap}
-\end{figure*}
+Jika satu trial CNN benar-benar dapat dilewati setelah encoding, fraksi biaya terukur yang dihindari adalah $t_{CNN}/(t_{enc}+t_{CNN})$. Reratanya \WorkingSavingPercent\% pada pola harian dan \AnomalySavingPercent\% pada anomali. Ini \emph{estimasi hipotetis per trial yang dilewati}, bukan penghematan seleksi end-to-end yang dibuktikan: benchmark tetap melatih semua encoding, dan ketepatan aturan pra-seleksi belum diuji pada data baru.
 
-\section{Keterbatasan}
-Hasil berasal dari satu \textit{seed}, satu pembagian kronologis, dan 120 hari uji, sehingga satu hari salah setara 0,83 poin akurasi dan variasi antar pelatihan belum diukur. Label anomali dibuat dari aturan statistik buatan kami dan hasil deteksinya bergantung pada ambang 2,2; aturan itu juga memakai nilai jumlah penyewaan yang sama dengan sumber citra, sehingga akurasi tinggi tidak menunjukkan kemampuan mendeteksi peristiwa nyata. Baseline sederhana (misalnya aturan jam puncak atau klasifikasi pada deret 1D) belum dibandingkan. Hanya 655 dari 731 hari yang dipakai, dan data satu sistem pada 2011 sampai 2012 tidak otomatis berlaku untuk kota atau tahun lain.
+\section{Keterbatasan dan Reproduksibilitas}
+Hasil berasal dari satu seed, satu split, dan 120 hari uji. Tidak tersedia variasi antar-seed atau interval ketidakpastian peringkat encoding. Analisis banyak kandidat pada bagian uji dapat memberi optimisme pada nilai tertinggi. Belum ada pembandingan terkontrol dengan Conv1D, regresi logistik, atau aturan jam puncak; baseline yang dilaporkan hanya kelas mayoritas. Maka hasil ini tidak membuktikan superioritas CNN 2D terhadap seluruh alternatif.
+
+Label anomali merupakan fungsi dari sinyal yang juga dienkode. Aturan Persamaan~\eqref{eq:anomaly} sendiri akan cocok 100\% dengan label yang didefinisikannya; eksperimen CNN mengukur pembelajaran representasi aturan tersebut. Tidak ada validasi terhadap kejadian independen, dan warm-up latih bersifat retrospektif. Pengaruh offset, ambang, serta panjang histori belum diuji. Data satu sistem tahun 2011--2012 juga belum mewakili kota atau periode lain.
+
+Notebook \texttt{docs/CNNVis.ipynb} memuat seluruh fungsi, penjelasan, tabel, dan gambar tanpa impor kode \texttt{src/}. Berkas CSV di \texttt{docs/results/} menyimpan hasil berpresisi penuh, prediksi harian, riwayat pelatihan, waktu, dan metadata. Gambar vektor dan tabel LaTeX dihasilkan dari eksekusi notebook yang sama; sumber laporan membaca tabel tersebut agar angka tidak disalin secara manual. Perintah \texttt{python scripts/reproduce.py --pdf} menjalankan ulang notebook pada kernel baru, mengompilasi laporan, dan menyalin PDF ke lokasi pengumpulan. Versi pustaka berbeda masih dapat mengubah hasil pelatihan.
 
 \section{Kesimpulan}
-Mengubah segmen harian 24 jam menjadi citra RPM, GADF, atau GASF memungkinkan CNN 2D membedakan hari kerja dari akhir pekan atau libur dengan akurasi uji 99,17\%, dan citranya memperlihatkan pola jam sibuk secara visual. MTF Normal gagal pada skala jumlah penyewaan mentah (66,67\%) tetapi menjadi yang terbaik pada deteksi anomali dengan indeks relatif (85,83\%), sehingga encoding perlu dipilih sesuai skala data. Jarak spasial $\Delta L_2$ adalah fitur dengan korelasi tertinggi terhadap akurasi pada pola harian ($r=0{,}74$), sedangkan fitur statistik skalar lemah. Temuan ini terbatas pada satu \textit{seed}, satu periode uji, dan label anomali buatan.
+Representasi citra 2D melengkapi keluaran yang sebelumnya terbatas pada grafik deret dan prediksi. RPM/GAF memperlihatkan hubungan antarjam, sedangkan MTF merangkum transisi level. Pola pita jam sibuk dan blok siang hari membantu menjelaskan perbedaan contoh hari kerja dan libur. Kurva distribusi terpasang serta jarak citra memberi sudut pandang tambahan yang perlu dibaca bersama struktur spasial.
+
+Pada run ini, akurasi tertinggi pola harian adalah \BestWorkingAccuracy\% dan anomali aturan statistik \BestAnomalyAccuracy\%. Kecocokan encoding bergantung pada sifat tugas dan skala input, terutama untuk MTF Normal. Korelasi fitur terhadap akurasi bersifat eksploratif, dan hasil anomali tidak membuktikan deteksi kejadian nyata. Dataset asli tetap utuh; bahan pengumpulan kini memuat citra, model Conv2D, evaluasi, dan insight yang dapat ditelusuri ke hasil eksperimen.
 
 \begin{thebibliography}{9}
 \raggedright
-\bibitem{dataset} H. Fanaee-T, ``Bike Sharing Dataset,'' UCI Machine Learning Repository, 2013. [Online]. Available: \url{https://archive.ics.uci.edu/dataset/275/bike%2Bsharing%2Bdataset}.
-\bibitem{chen-shi-rpm} W. Chen and K. Shi, ``A deep learning framework for time series classification using Relative Position Matrix and Convolutional Neural Network,'' \textit{Neurocomputing}, vol. 359, pp. 384--394, 2019.
-\bibitem{rahadian} H. Rahadian, S. Bandong, A. Widyotriatmo, and E. Joelianto, ``Image encoding selection based on Pearson correlation coefficient for time series anomaly detection,'' \textit{Alexandria Engineering Journal}, vol. 82, pp. 304--322, 2023.
+\bibitem{dataset} H. Fanaee-T, ``Bike Sharing Dataset,'' UCI Machine Learning Repository, 2013, doi: 10.24432/C5W894. [Online]. Available: \url{https://archive.ics.uci.edu/dataset/275/bike+sharing+dataset}.
+\bibitem{chen-shi-rpm} W. Chen and K. Shi, ``A deep learning framework for time series classification using Relative Position Matrix and Convolutional Neural Network,'' \textit{Neurocomputing}, vol. 359, pp. 384--394, 2019, doi: 10.1016/j.neucom.2019.06.032.
+\bibitem{rahadian} H. Rahadian, S. Bandong, A. Widyotriatmo, and E. Joelianto, ``Image encoding selection based on Pearson correlation coefficient for time series anomaly detection,'' \textit{Alexandria Engineering Journal}, vol. 82, pp. 304--322, 2023, doi: 10.1016/j.aej.2023.09.070.
 \end{thebibliography}
 \end{document}

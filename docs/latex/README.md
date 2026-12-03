@@ -20,7 +20,7 @@ Konfigurasi `.latexmkrc` menggunakan kelas IEEE dan subset font lokal,
 sehingga kompilasi tidak memerlukan unduhan atau pemasangan paket tambahan
 pada instalasi TeX Live yang digunakan proyek ini.
 
-Hasil utama adalah `LaporanInsight.pdf`. Berkas bantu seperti `.aux`, `.log`,
+Hasil utama adalah `LaporanInsight.pdf`; target `make` juga menyalinnya ke `docs/LaporanInsight.pdf` untuk pengumpulan. Berkas bantu seperti `.aux`, `.log`,
 `.fls`, `.fdb_latexmk`, dan `.synctex.gz` juga dibuat di folder ini dan
 diabaikan Git. `make -C docs/latex clean` membersihkan berkas bantu tanpa
 menghapus PDF.
@@ -32,10 +32,26 @@ docs/latex/
 ├── IEEEtran.cls
 ├── .latexmkrc
 ├── Makefile
-├── figures/                    # empat gambar PDF sumber
+├── figures/                    # delapan gambar PDF vektor dari notebook
+├── generated/                  # angka dan baris tabel LaTeX dari notebook
 ├── texmf/                      # subset font untuk laporan
 └── licenses/                   # lisensi dan asal dependensi lokal
 ```
+
+## Regenerasi angka dan gambar
+
+Jalankan dari root repositori:
+
+```bash
+python -m pip install -r requirements-notebook.txt
+python scripts/reproduce.py --pdf
+```
+
+Notebook membuat CSV audit di `docs/results/`, delapan gambar PDF di `figures/`,
+dan tabel/makro di `generated/`. Sumber `.tex` membaca tabel dan makro itu;
+angka tidak perlu disalin manual. Kompilasi saja memakai hasil yang sudah tersedia.
+Perintah `latexmk` langsung tidak menyalin PDF ke `docs/`; gunakan `make` atau
+`--pdf` untuk memperbarui salinan pengumpulan.
 
 ## Dependensi lokal
 
